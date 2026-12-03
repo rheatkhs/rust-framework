@@ -35,7 +35,8 @@ use crate::foundation::telemetry::MAIL_TARGET;
 /// The email arrives rendered and checked, and Laravel has already read its storage and local
 /// attachments. Laravel wraps each call in a `mail.send` span, so a transport needs no tracing of
 /// its own. If an error carries an HTTP client response with a 4xx status other than 408, 409, or
-/// 429, a queued email fails without another attempt.
+/// 429, or carries a [`Refused`](super::Refused) error, a queued email fails without another
+/// attempt.
 pub trait Transport: Send + Sync + 'static {
     /// Send the email and report the provider's message ID, if the provider returns one.
     ///
@@ -180,7 +181,7 @@ impl Transport for SesUnavailable {
     async fn send(&self, _: &Email) -> Result<SentMessage> {
         Err(crate::Error::new(
             500,
-            crate::queue::delivery::Refused(format!("mailer `{}` needs the `ses` feature", self.0)),
+            crate::queue::delivery::Refused::new(format!("mailer `{}` needs the `ses` feature", self.0)),
         ))
     }
 }

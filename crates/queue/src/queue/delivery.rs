@@ -68,10 +68,29 @@ pub fn refused(error: &Error) -> bool {
 }
 
 /// A message that sending again can't deliver, without an HTTP error that says so, such as an
-/// email over the size limit or Slack's `channel_not_found`. A queued delivery fails without
-/// another attempt.
+/// email over the size limit or a provider API refusing every recipient in a `200 OK` response. A
+/// queued mail or notification delivery carrying `Refused` fails without another attempt.
+///
+/// ```
+/// use laravel::mail::{Email, Refused, SentMessage, Transport};
+///
+/// struct ExampleTransport;
+///
+/// impl Transport for ExampleTransport {
+///     async fn send(&self, _email: &Email) -> laravel::Result<SentMessage> {
+///         Err(Refused::new("every recipient bounced permanently").into())
+///     }
+/// }
+/// ```
 #[derive(Debug)]
-pub struct Refused(#[doc(hidden)] pub String);
+pub struct Refused(String);
+
+impl Refused {
+    /// Marks a delivery failure as permanent with a reason for logs and failed-job records.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

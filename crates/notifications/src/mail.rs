@@ -25,6 +25,8 @@ use crate::config::mail::{Mail as MailConfig, MailerConfig};
 use crate::container::{Container, Inject};
 use crate::context::{Context, Internals};
 
+pub use crate::queue::Refused;
+
 pub use self::address::{Address, Recipients};
 pub use self::attachment::Attachment;
 #[doc(hidden)]

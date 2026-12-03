@@ -1427,6 +1427,100 @@ async fn queued_email_a_provider_refuses_fails_for_good_and_a_transient_error_re
     );
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn queued_email_refused_by_a_custom_transport_fails_for_good_and_other_errors_retry() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::event::Event;
+    use laravel::mail::Refused;
+    use laravel::queue::Refused as QueueRefused;
+    use laravel::queue::events::JobProcessed;
+    use laravel::testing::MakesConsoleRequests;
+
+    use crate::queue::Records;
+    use crate::queue::database::{create_failed_table, create_table};
+
+    struct BounceAwareTransport;
+
+    impl Transport for BounceAwareTransport {
+        async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
+            let refused: QueueRefused = Refused::new("every recipient bounced permanently");
+            if email
+                .to()
+                .iter()
+                .any(|address| address.email() == "refused@laravel.com")
+            {
+                return Err(laravel::Error::new(500, refused));
+            }
+            Err(laravel::Error::msg("temporary upstream outage"))
+        }
+    }
+
+    let root = views();
+    let database = TempDir::new("mail-custom-refused");
+    let url = format!("sqlite://{}?mode=rwc", database.join("queue.sqlite").display());
+    let app = configure(&root)
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), ConnectionConfig::new(url));
+            config.queue.add_connection("database", DatabaseQueue::new());
+            config.queue.default = "database".into();
+            config.mail.add_mailer("custom", MailerConfig::custom("custom"));
+            config.mail.default = "custom".into();
+        })
+        .with_services(|services| {
+            services.instance(Records::default());
+            services.mail().extend("custom", async |_, _| Ok(BounceAwareTransport));
+        })
+        .with_events(|events, _| {
+            events.listen(
+                |event: Event<JobProcessed>, seen: laravel::container::Inject<Records>| async move {
+                    seen.push(format!("attempt {} {}", event.job.attempt, event.outcome));
+                },
+            );
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
+            .await?;
+
+        mail::to("refused@laravel.com").queue(Message::new().text("Hi")).await?;
+        mail::to("transient@laravel.com")
+            .queue(Message::new().text("Hi"))
+            .await?;
+        let worked = tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+            .await
+            .unwrap();
+        worked.assert_successful();
+        let failed = connection
+            .query("SELECT error FROM failed_jobs")
+            .scalar::<String>()
+            .await?
+            .unwrap_or_default();
+        assert!(failed.contains("every recipient bounced permanently"), "{failed}");
+        app.command("queue:failed")
+            .await
+            .assert_output_contains("laravel::mail::");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        app.resolve::<Records>().await.all(),
+        ["attempt 1 failed", "attempt 1 retrying"]
+    );
+}
+
 #[tokio::test]
 async fn mailables_messages_and_rendered_emails_preview_as_http_responses() {
     let root = views();
